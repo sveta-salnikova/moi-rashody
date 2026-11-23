@@ -157,6 +157,10 @@
     .month-box { justify-self: start; }
     h1 { font-size: 28px; }
   }
+  #gate { position: fixed; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center; padding: 16px; background: rgba(6, 38, 29, .6); backdrop-filter: blur(6px); }
+  #gate .card { width: 100%; max-width: 360px; display: grid; gap: 12px; }
+  #gate-err { color: var(--danger); min-height: 1em; }
+  .sync { position: fixed; right: 14px; bottom: 12px; font-size: 12px; color: var(--muted); z-index: 40; }
 </style>
 </head>
 <body>
@@ -294,11 +298,119 @@
   <div class="tools">
     <button type="button" id="export">Скачать данные</button>
     <label class="file">Загрузить данные<input id="import" type="file" accept="application/json" hidden></label>
+    <button type="button" id="logout">Выйти</button>
   </div>
 </div>
+<div id="gate">
+  <form class="card" id="gate-form">
+    <h2>Вход в «Мои расходы»</h2>
+    <p class="meta">Один логин и пароль на всех устройствах.</p>
+    <input name="email" type="email" required placeholder="Почта">
+    <input name="pass" type="password" required placeholder="Пароль">
+    <div class="meta" id="gate-err"></div>
+    <button class="primary" type="submit">Войти</button>
+  </form>
+</div>
+<div class="sync" id="sync"></div>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <script>
 const KEY = "budget-esg-v1";
 const photoUrls = new Map();
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyCmSj63zIIVKUIrB2-UpV0zys1QvVOktxA",
+  authDomain: "moy-budget-e3852.firebaseapp.com",
+  projectId: "moy-budget-e3852",
+  storageBucket: "moy-budget-e3852.firebasestorage.app",
+  messagingSenderId: "1066668188802",
+  appId: "1:1066668188802:web:4d4ff29901fea8b6a4409b"
+};
+const MERGED = "budget-esg-cloud-merged";
+let cloudReady = false;
+let cloud = null;
+let photosCol = null;
+
+function startCloud() {
+  if (!window.firebase || !firebase.auth) return;
+  try {
+    firebase.initializeApp(FIREBASE_CONFIG);
+    firebase.auth().onAuthStateChanged(user => {
+      const gate = document.getElementById("gate");
+      if (user) {
+        gate.style.display = "none";
+        if (!cloud) connectCloud();
+      } else {
+        gate.style.display = "flex";
+      }
+    });
+  } catch (e) { console.warn("cloud init", e); }
+}
+function connectCloud() {
+  const fs = firebase.firestore();
+  try { fs.enablePersistence({ synchronizeTabs: true }).catch(() => {}); } catch (e) {}
+  cloud = fs.collection("appdata").doc("budget");
+  photosCol = fs.collection("photos");
+  cloud.onSnapshot(snap => {
+    const sync = document.getElementById("sync");
+    if (sync) sync.textContent = "Данные в общем облаке";
+    cloudReady = true;
+    if (snap.exists) {
+      const remote = snap.data();
+      ["subs", "rent", "expenses", "notes", "payments"].forEach(k => remote[k] = remote[k] || []);
+      if (localStorage.getItem(MERGED)) {
+        if (JSON.stringify(remote) !== JSON.stringify(db)) {
+          db = remote;
+          localStorage.setItem(KEY, JSON.stringify(db));
+          render();
+        }
+      } else {
+        localStorage.setItem(MERGED, "1");
+        db = mergeLocal(remote);
+        save();
+        render();
+      }
+      uploadLocalPhotos();
+    } else {
+      localStorage.setItem(MERGED, "1");
+      save();
+      uploadLocalPhotos();
+    }
+  }, err => {
+    console.warn("cloud read", err);
+    const sync = document.getElementById("sync");
+    if (sync) sync.textContent = "Облако: нет связи";
+  });
+}
+function mergeLocal(remote) {
+  for (const k of ["subs", "rent", "expenses", "notes", "payments"]) {
+    const seen = new Set(remote[k].map(x => x.id));
+    remote[k] = remote[k].concat(db[k].filter(x => !seen.has(x.id)));
+  }
+  return remote;
+}
+async function uploadLocalPhotos() {
+  if (!photosCol) return;
+  const ids = new Set();
+  db.notes.forEach(n => (n.photoIds || []).forEach(id => ids.add(id)));
+  for (const id of ids) {
+    try {
+      const doc = await photosCol.doc(id).get();
+      if (doc.exists) continue;
+      const blob = await getPhotoLocal(id);
+      if (blob) await photosCol.doc(id).set({ b64: await shrinkPhoto(blob) });
+    } catch (e) { console.warn("photo migrate", id, e); }
+  }
+}
+async function shrinkPhoto(blob) {
+  const bmp = await createImageBitmap(blob);
+  const k = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+  const cv = document.createElement("canvas");
+  cv.width = Math.max(1, Math.round(bmp.width * k));
+  cv.height = Math.max(1, Math.round(bmp.height * k));
+  cv.getContext("2d").drawImage(bmp, 0, 0, cv.width, cv.height);
+  return cv.toDataURL("image/jpeg", 0.75);
+}
 function dbOpen() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open("budget-esg-photos", 1);
@@ -307,7 +419,7 @@ function dbOpen() {
     req.onerror = () => reject(req.error);
   });
 }
-async function putPhoto(id, blob) {
+async function putPhotoLocal(id, blob) {
   const dbp = await dbOpen();
   await new Promise((resolve, reject) => {
     const tx = dbp.transaction("photos", "readwrite");
@@ -316,7 +428,7 @@ async function putPhoto(id, blob) {
     tx.onerror = () => reject(tx.error);
   });
 }
-async function getPhoto(id) {
+async function getPhotoLocal(id) {
   const dbp = await dbOpen();
   return new Promise((resolve, reject) => {
     const tx = dbp.transaction("photos", "readonly");
@@ -324,6 +436,31 @@ async function getPhoto(id) {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
+}
+async function putPhoto(id, blob) {
+  await putPhotoLocal(id, blob);
+  if (cloudReady && photosCol) {
+    try {
+      const b64 = await shrinkPhoto(blob);
+      photosCol.doc(id).set({ b64 }).catch(e => console.warn("photo upload", e));
+    } catch (e) { console.warn("photo shrink", e); }
+  }
+}
+async function getPhoto(id) {
+  const hit = await getPhotoLocal(id);
+  if (hit) return hit;
+  if (photosCol) {
+    try {
+      const doc = await photosCol.doc(id).get();
+      const b64 = doc.exists && doc.data() && doc.data().b64;
+      if (b64) {
+        const blob = await (await fetch(b64)).blob();
+        await putPhotoLocal(id, blob);
+        return blob;
+      }
+    } catch (e) { console.warn("photo fetch", e); }
+  }
+  return null;
 }
 async function dropPhoto(id) {
   const dbp = await dbOpen();
@@ -335,6 +472,7 @@ async function dropPhoto(id) {
   });
   const url = photoUrls.get(id);
   if (url) { URL.revokeObjectURL(url); photoUrls.delete(id); }
+  if (photosCol) photosCol.doc(id).delete().catch(() => {});
 }
 const CATS = ["Продукты", "Косметика", "Ростелеком", "Рассрочка", "Лотерея", "Кафе", "Транспорт", "Здоровье", "Дом", "Одежда", "Связь", "Другое"];
 function guessCat(text) {
@@ -430,7 +568,12 @@ const yaNext = nextCharge(13);
 if (!ya) db.subs.push({ id: "yandex360", name: "Яндекс 360", cost: 319, period: "month", paid: "2026-11-13", renew: yaNext, recur: true, start: "2026-11-13" });
 else { ya.name = "Яндекс 360"; ya.cost = 319; ya.period = "month"; ya.paid = "2026-11-13"; ya.renew = yaNext; ya.recur = true; ya.start = "2026-11-13"; }
 save();
-function save() { localStorage.setItem(KEY, JSON.stringify(db)); }
+function save() {
+  localStorage.setItem(KEY, JSON.stringify(db));
+  if (cloudReady && cloud) {
+    cloud.set(JSON.parse(JSON.stringify(db))).catch(e => console.warn("cloud save", e));
+  }
+}
 
 function daysLeft(date) {
   const a = new Date(date + "T00:00:00");
@@ -631,6 +774,17 @@ document.getElementById("import").onchange = e => {
   };
   reader.readAsText(file);
 };
+document.getElementById("gate-form").onsubmit = e => {
+  e.preventDefault();
+  const f = e.target;
+  document.getElementById("gate-err").textContent = "";
+  firebase.auth().signInWithEmailAndPassword(f.email.value.trim(), f.pass.value)
+    .catch(() => { document.getElementById("gate-err").textContent = "Не подошёл логин или пароль. Проверь и попробуй ещё раз."; });
+};
+document.getElementById("logout").onclick = () => {
+  if (window.firebase && firebase.auth) firebase.auth().signOut();
+};
+startCloud();
 render();
 </script>
 </body>
