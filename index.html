@@ -360,13 +360,17 @@ function connectCloud() {
       ["subs", "rent", "expenses", "notes", "payments"].forEach(k => remote[k] = remote[k] || []);
       if (localStorage.getItem(MERGED)) {
         if (JSON.stringify(remote) !== JSON.stringify(db)) {
+          const raw = JSON.stringify(remote);
           db = remote;
-          localStorage.setItem(KEY, JSON.stringify(db));
+          normalize();
+          if (JSON.stringify(db) !== raw) save();
+          else localStorage.setItem(KEY, JSON.stringify(db));
           render();
         }
       } else {
         localStorage.setItem(MERGED, "1");
         db = mergeLocal(remote);
+        normalize();
         save();
         render();
       }
@@ -514,6 +518,7 @@ function load() {
   return raw;
 }
 let db = load();
+function normalize() {
 if (!db.notes) db.notes = [];
 if (!db.payments) db.payments = [];
 const mag = db.subs.find(s => s.id === "magnific");
@@ -580,6 +585,8 @@ db.subs = db.subs.filter(s => {
   seenSub.add(key);
   return true;
 });
+}
+normalize();
 save();
 function save() {
   localStorage.setItem(KEY, JSON.stringify(db));
