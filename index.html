@@ -518,7 +518,7 @@ if (!db.notes) db.notes = [];
 if (!db.payments) db.payments = [];
 const mag = db.subs.find(s => s.id === "magnific");
 if (!mag) db.subs.push({ id: "magnific", name: "Magnific Premium+", cost: 4732, period: "month", renew: "2026-11-15", paid: "2026-10-15", hold: true });
-else { mag.cost = 4732; mag.renew = "2026-11-15"; mag.paid = "2026-10-15"; mag.hold = true; }
+else { mag.cost = 4732; mag.renew = "2026-11-15"; mag.paid = "2026-10-15"; mag.hold = true; delete mag.recur; }
 function nextCharge(day) {
   const now = new Date();
   let month = now.getMonth();
@@ -544,11 +544,11 @@ db.subs.forEach(s => {
 });
 const grok = db.subs.find(s => s.id === "grok");
 if (!grok) db.subs.push({ id: "grok", name: "Cursor, тариф на месяц", cost: 1727, period: "month", renew: "2026-11-29", once: true, paid: "2026-10-29" });
-else { grok.name = "Cursor, тариф на месяц"; grok.cost = 1727; grok.renew = "2026-11-29"; grok.once = true; grok.paid = "2026-10-29"; }
+else { grok.name = "Cursor, тариф на месяц"; grok.cost = 1727; grok.renew = "2026-11-29"; grok.once = true; grok.paid = "2026-10-29"; delete grok.recur; }
 db.expenses = db.expenses.filter(e => e.id !== "grok-topup");
 const topup = db.subs.find(s => s.id === "grok-topup");
 if (!topup) db.subs.push({ id: "grok-topup", name: "Cursor, пополнение счёта", cost: 2045, period: "month", renew: "2026-11-29", once: true, paid: "2026-10-29" });
-else { topup.name = "Cursor, пополнение счёта"; topup.cost = 2045; topup.renew = "2026-11-29"; topup.once = true; topup.paid = "2026-10-29"; }
+else { topup.name = "Cursor, пополнение счёта"; topup.cost = 2045; topup.renew = "2026-11-29"; topup.once = true; topup.paid = "2026-10-29"; delete topup.recur; }
 const food = db.expenses.find(e => e.id === "food-2026-11");
 if (!food) db.expenses.push({ id: "food-2026-11", category: "Продукты", amount: 2230, date: "2026-11-04", note: "Продукты за ноябрь" });
 else food.date = "2026-11-04";
@@ -567,6 +567,19 @@ const ya = db.subs.find(s => s.id === "yandex360");
 const yaNext = nextCharge(13);
 if (!ya) db.subs.push({ id: "yandex360", name: "Яндекс 360", cost: 319, period: "month", paid: "2026-11-13", renew: yaNext, recur: true, start: "2026-11-13" });
 else { ya.name = "Яндекс 360"; ya.cost = 319; ya.period = "month"; ya.paid = "2026-11-13"; ya.renew = yaNext; ya.recur = true; ya.start = "2026-11-13"; }
+db.subs = db.subs.filter(s => {
+  const n = (s.name || "").toLowerCase();
+  if (n.includes("magnific")) return s.id === "magnific";
+  if (n.includes("cursor")) return s.id === "grok" || s.id === "grok-topup";
+  return true;
+});
+const seenSub = new Set();
+db.subs = db.subs.filter(s => {
+  const key = (s.name || "").trim().toLowerCase();
+  if (seenSub.has(key)) return false;
+  seenSub.add(key);
+  return true;
+});
 save();
 function save() {
   localStorage.setItem(KEY, JSON.stringify(db));
